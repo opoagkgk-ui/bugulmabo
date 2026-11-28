@@ -284,6 +284,91 @@ async def monitor_loop():
         await asyncio.sleep(MONITOR_INTERVAL)
 
 
+
+
+# ==================== ❄️ ЗИМА ====================
+from zoneinfo import ZoneInfo
+
+MSK = ZoneInfo("Europe/Moscow")
+WINTER_START = datetime(2026, 12, 1, tzinfo=MSK)
+WINTER_END = datetime(2027, 1, 14, tzinfo=MSK)
+NEW_YEAR_AT = datetime(2027, 1, 1, 0, 0, tzinfo=MSK)
+
+
+def winter_on():
+    return WINTER_START <= datetime.now(MSK) < WINTER_END
+
+
+def snow_top():
+    return "❄️ ❅ ❆ ❄️ ❅ ❆ ❄️\n" if winter_on() else ""
+
+
+def snow_end():
+    return "\n\n☃️ _С наступающей зимой!_ ❄️" if winter_on() else ""
+
+
+def winter_prompt(base):
+    if not winter_on():
+        return base
+    return base + (" Сейчас зима и новогодние праздники — можешь иногда, к месту, "
+                   "добавить немного зимнего настроения, но не в каждый ответ.")
+
+
+NEW_YEAR_TEXT = (
+    "🎆✨🎄✨🎆\n\n"
+    "<b>С Новым 2027 годом!</b> 🥂\n\n"
+    "Куранты пробили, ёлка горит, а мы от всей души поздравляем вас!\n\n"
+    "Пусть в новом году карточки выпадают только легендарные 👑, "
+    "мемы получаются смешнее, а в жизни будет больше тепла, "
+    "друзей и поводов для радости ❤️\n\n"
+    "Спасибо, что были с нами весь этот год.\n"
+    "Дальше — только лучше! ❄️\n\n"
+    "<i>— Бугульма Бот</i> 🎄"
+)
+
+
+async def new_year_loop():
+    db_execute_async_ = db_execute_async
+    while True:
+        try:
+            now = datetime.now(MSK)
+            if now >= NEW_YEAR_AT:
+                if (now - NEW_YEAR_AT) > timedelta(days=1):
+                    return  # праздник прошёл — не шлём с опозданием
+                await db_execute_async_("CREATE TABLE IF NOT EXISTS winter_meta (key TEXT PRIMARY KEY, value TEXT)")
+                done = await db_fetchone_async("SELECT 1 FROM winter_meta WHERE key='ny2027'")
+                if done:
+                    return
+                await db_execute_async_("INSERT OR IGNORE INTO winter_meta (key, value) VALUES ('ny2027', ?)",
+                                        (now.isoformat(),))
+                ids = await get_all_chats()
+                sent = failed = 0
+                for cid in ids:
+                    try:
+                        await bot.send_message(cid, NEW_YEAR_TEXT, parse_mode="HTML")
+                        sent += 1
+                    except Exception:
+                        failed += 1
+                    await asyncio.sleep(0.3)
+                try:
+                    await bot.send_message(ADMIN_ID, f"🎆 Новогодняя рассылка: ✅ {sent} / ❌ {failed} / всего {len(ids)}")
+                except Exception:
+                    pass
+                return
+            wait = (NEW_YEAR_AT - now).total_seconds()
+            await asyncio.sleep(min(max(wait, 1), 3600))
+        except Exception as e:
+            log.error(f"new_year_loop: {e}")
+            await asyncio.sleep(60)
+
+
+@router.message(Command("nytest"))
+async def ny_test(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await message.answer(NEW_YEAR_TEXT, parse_mode="HTML")
+
+
 # ==================== ЧАТЫ ====================
 async def save_chat_id(chat_id):
     await db_execute_async("INSERT OR IGNORE INTO chats (chat_id) VALUES (?)", (chat_id,))
@@ -1072,7 +1157,7 @@ async def try_ai_reply(message: Message):
     history = await get_ai_context(chat_id, limit=AI_CONTEXT_LIMIT)
 
     # ИСПОЛЬЗУЕМ НАШ БОЛЬШОЙ КОНТЕКСТ БУГУЛЬМЫ
-    system_prompt = BUGULMA_CONTEXT
+    system_prompt = winter_prompt(BUGULMA_CONTEXT)
 
     try:
         await bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -1100,7 +1185,8 @@ async def start(message: Message):
             [InlineKeyboardButton(text="👤 Профиль", web_app=WebAppInfo(url=MINI_APP_URL))]
         ])
         await message.answer(
-            "👋 Привет! Я бот Бугульма!\n\n"
+            snow_top() +
+            ("👋 Привет! Я бот Бугульма! ⛄\n\n" if winter_on() else "👋 Привет! Я бот Бугульма!\n\n") +
             "🤖 `/ai <вопрос>` — спросить нейросеть\n\n"
             "🎮 `/game`, `/answer`, `/top`, `/spin`\n"
             "🐱 `/cat`, `/dog`, `/animal`\n"
@@ -1109,12 +1195,12 @@ async def start(message: Message):
             "📩 `/offer` — идея админу (в ЛС)\n"
             "🎭 `/folk`, `/litvin`, `/bred`, `/sosat`, `/zabava`, `/search`, `/voice`\n"
             "⚙️ `/cooldown` — кулдауны\n"
-            "🃏 `/card`, `/profile`, `/mycards`, `/ah`",
+            "🃏 `/card`, `/profile`, `/mycards`, `/ah`" + snow_end(),
             reply_markup=keyboard,
             parse_mode="Markdown"
         )
     else:
-        await message.answer("Я в группе! /ai /folk /litvin /bred /sosat /zabava /search /voice /game /top /cat /dog /animal /factme /spin /cooldown /card /ah")
+        await message.answer(("❄️ " if winter_on() else "") + "Я в группе! /ai /folk /litvin /bred /sosat /zabava /search /voice /game /top /cat /dog /animal /factme /spin /cooldown /card /ah")
 
 
 @router.message(Command("ai"))
@@ -1162,7 +1248,7 @@ async def ai_cmd(message: Message):
         # ИСПОЛЬЗУЕМ НАШ БОЛЬШОЙ КОНТЕКСТ БУГУЛЬМЫ
         answer = await ask_grok(
             prompt,
-            system=BUGULMA_CONTEXT,
+            system=winter_prompt(BUGULMA_CONTEXT),
             max_tokens=800,
         )
         if len(answer) > 3500:
@@ -2130,7 +2216,7 @@ async def card(message: Message):
         InlineKeyboardButton(text="💎 Платная (50)", callback_data="card_premium"),
     ]])
     await message.answer(
-        f"🎴 **Открыть карточку!**\n\n💰 Баланс: {balance}",
+        snow_top() + f"🎴 **Открыть карточку!**\n\n💰 Баланс: {balance}" + snow_end(),
         reply_markup=kb, parse_mode="Markdown"
     )
 
@@ -2146,7 +2232,7 @@ async def profile(message: Message):
         rc[r] = rc.get(r, 0) + 1
     emojis = {"обычная": "⬜", "редкая": "🟦", "эпическая": "🟪",
               "мифическая": "🌟", "легендарная": "👑", "секретная": "🔮"}
-    text = f"👤 **Профиль**\n\n💰 {u['balance']}\n🃏 Всего: {u['total_cards']}\n\n📊 **Редкости:**\n"
+    text = snow_top() + f"👤 **Профиль**{' ⛄' if winter_on() else ''}\n\n💰 {u['balance']}\n🃏 Всего: {u['total_cards']}\n\n📊 **Редкости:**\n"
     for r, c in rc.items():
         text += f"{emojis.get(r, '🃏')} {r}: {c}\n"
     if cards:
@@ -3224,6 +3310,7 @@ async def main():
 
     if MONITOR_CHAT_ID:
         asyncio.create_task(monitor_loop())
+    asyncio.create_task(new_year_loop())
 
     threading.Thread(target=run_flask, daemon=True, name="flask-server").start()
 
